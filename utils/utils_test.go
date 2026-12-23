@@ -20,6 +20,25 @@ func TestGenerateAuthKey(t *testing.T) {
 	}
 }
 
+func TestHashAuthKey(t *testing.T) {
+	raw := GenerateAuthKey()
+	h1 := HashAuthKey(raw)
+	h2 := HashAuthKey(raw)
+
+	if len(h1) != 64 {
+		t.Fatalf("expected 64-char SHA-256 hex digest, got %d chars: %s", len(h1), h1)
+	}
+	if h1 == raw {
+		t.Fatalf("expected hash to differ from plaintext auth key")
+	}
+	if h1 != h2 {
+		t.Fatalf("expected deterministic hash, got %s vs %s", h1, h2)
+	}
+	if h1 == HashAuthKey(GenerateAuthKey()) {
+		t.Fatalf("expected distinct hashes for distinct auth keys")
+	}
+}
+
 func TestCreateRedisKey(t *testing.T) {
 	key := CreateRedisKey("example.com", "page_views")
 	expected := "counter:example.com:page_views"

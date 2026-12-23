@@ -27,7 +27,7 @@ redis.call("HSET", KEYS[1],
 	"domain", ARGV[1],
 	"key", ARGV[2],
 	"value", ARGV[3],
-	"authKey", ARGV[4]
+	"authKeyHash", ARGV[4]
 )
 return 1
 `)
@@ -52,7 +52,7 @@ return { meta[1], meta[2], val }
 if redis.call("EXISTS", KEYS[1]) == 0 then
 	return false
 end
-local stored = redis.call("HGET", KEYS[1], "authKey")
+local stored = redis.call("HGET", KEYS[1], "authKeyHash")
 if stored ~= ARGV[1] then
 	return 0
 end
@@ -64,7 +64,7 @@ return redis.call("HMGET", KEYS[1], "domain", "key", "value")
 if redis.call("EXISTS", KEYS[1]) == 0 then
 	return false
 end
-local stored = redis.call("HGET", KEYS[1], "authKey")
+local stored = redis.call("HGET", KEYS[1], "authKeyHash")
 if stored ~= ARGV[1] then
 	return 0
 end
@@ -171,7 +171,8 @@ func CreateCounter(domain, key string) (Counter, error) {
 		AuthKey: utils.GenerateAuthKey(),
 	}
 
-	created, err := createCounterScript.Run(ctx, Rdb, []string{rk}, c.Domain, c.Key, c.Value, c.AuthKey).Int64()
+	authKeyHash := utils.HashAuthKey(c.AuthKey)
+	created, err := createCounterScript.Run(ctx, Rdb, []string{rk}, c.Domain, c.Key, c.Value, authKeyHash).Int64()
 	if err != nil {
 		return Counter{}, err
 	}
@@ -219,7 +220,7 @@ func Reset(rk, authKey string) (Counter, error) {
 		return Counter{}, ErrUnauthorized
 	}
 
-	res, err := resetCounterScript.Run(ctx, Rdb, []string{rk}, authKey).Result()
+	res, err := resetCounterScript.Run(ctx, Rdb, []string{rk}, utils.HashAuthKey(authKey)).Result()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
 			return Counter{}, ErrCounterNotFound
@@ -246,7 +247,7 @@ func Delete(rk, authKey string) error {
 		return ErrUnauthorized
 	}
 
-	deleted, err := deleteCounterScript.Run(ctx, Rdb, []string{rk}, authKey).Int64()
+	deleted, err := deleteCounterScript.Run(ctx, Rdb, []string{rk}, utils.HashAuthKey(authKey)).Int64()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
 			return ErrCounterNotFound

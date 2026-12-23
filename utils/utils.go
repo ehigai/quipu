@@ -2,6 +2,7 @@ package utils
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -38,6 +39,11 @@ func GenerateAuthKey() string {
 		return fmt.Sprintf("%d", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(b)
+}
+
+func HashAuthKey(authKey string) string {
+	sum := sha256.Sum256([]byte(authKey))
+	return hex.EncodeToString(sum[:])
 }
 
 func GetDomainAndKey(r *http.Request) (string, string) {

@@ -135,12 +135,21 @@ func TestConcurrentCreateCounter(t *testing.T) {
 		t.Fatalf("expected %d conflicts, got %d", workers-1, conflicts)
 	}
 
-	storedAuthKey, err := Rdb.HGet(ctx, redisKey, "authKey").Result()
+	storedPlain, err := Rdb.HExists(ctx, redisKey, "authKey").Result()
 	if err != nil {
-		t.Fatalf("failed to read stored authKey: %v", err)
+		t.Fatalf("failed to check plaintext authKey field: %v", err)
 	}
-	if storedAuthKey != succeeded[0].AuthKey {
-		t.Fatalf("stored authKey %q does not match winner %q", storedAuthKey, succeeded[0].AuthKey)
+	if storedPlain {
+		t.Fatalf("expected plaintext authKey field not to be stored in Redis")
+	}
+
+	storedAuthKeyHash, err := Rdb.HGet(ctx, redisKey, "authKeyHash").Result()
+	if err != nil {
+		t.Fatalf("failed to read stored authKeyHash: %v", err)
+	}
+	expectedHash := utils.HashAuthKey(succeeded[0].AuthKey)
+	if storedAuthKeyHash != expectedHash {
+		t.Fatalf("stored authKeyHash %q does not match winner hash %q", storedAuthKeyHash, expectedHash)
 	}
 }
 
@@ -261,6 +270,15 @@ func TestResetAndDelete(t *testing.T) {
 	}
 	if err := Delete(redisKey, "wrong-key"); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("expected ErrUnauthorized on wrong delete key, got %v", err)
+	}
+
+	// Passing the stored SHA-256 hash itself must also be rejected
+	storedHash := utils.HashAuthKey(created.AuthKey)
+	if _, err := Reset(redisKey, storedHash); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized when passing stored hash to reset, got %v", err)
+	}
+	if err := Delete(redisKey, storedHash); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized when passing stored hash to delete, got %v", err)
 	}
 
 	// Valid auth key resets value to 0 and keeps metadata intact
