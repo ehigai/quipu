@@ -2,10 +2,10 @@ package cache
 
 import (
 	"context"
-	"counter/utils"
 	"errors"
 	"fmt"
 	"os"
+	"quipu/utils"
 	"strconv"
 
 	"github.com/redis/go-redis/v9"

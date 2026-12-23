@@ -1,9 +1,9 @@
 package cache
 
 import (
-	"counter/utils"
 	"errors"
 	"fmt"
+	"quipu/utils"
 	"sync"
 	"testing"
 	"time"

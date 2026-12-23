@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"counter/cache"
-	"counter/utils"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"quipu/cache"
+	"quipu/utils"
 	"strings"
 	"syscall"
 	"time"
@@ -184,7 +184,7 @@ func main() {
 }
 
 func handler(w http.ResponseWriter, r *http.Request) {
-	fmt.Fprintf(w, "Welcome to the Counter Service!")
+	fmt.Fprintf(w, "Welcome to Quipu!")
 }
 
 func healthzHandler(w http.ResponseWriter, r *http.Request) {

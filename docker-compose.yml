@@ -11,7 +11,7 @@ services:
       timeout: 3s
       retries: 5
 
-  counter:
+  quipu:
     build: .
     restart: unless-stopped
     ports:

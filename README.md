@@ -1,4 +1,4 @@
-# Counter Service
+# Quipu
 
 A lightweight HTTP counter service written in Go, backed by Redis. Supports tracking counts (such as page views, events, and API hits) partitioned by domain and key.
 
@@ -17,7 +17,7 @@ go run main.go
 
 The server listens on `http://localhost:8080` by default.
 
-Or run both the counter service and Redis with Docker Compose:
+Or run both Quipu and Redis with Docker Compose:
 
 ```bash
 docker compose up --build

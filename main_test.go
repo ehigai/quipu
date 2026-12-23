@@ -3,12 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
-	"counter/cache"
-	"counter/utils"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"quipu/cache"
+	"quipu/utils"
 	"testing"
 	"time"
 )
