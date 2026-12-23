@@ -292,3 +292,40 @@ func TestRedisAddrEnv(t *testing.T) {
 		t.Fatalf("expected REDIS_ADDR redis:6380, got %q", got)
 	}
 }
+
+func TestRedisConnectionOptionsEnv(t *testing.T) {
+	t.Run("explicit fields", func(t *testing.T) {
+		t.Setenv("REDIS_URL", "")
+		t.Setenv("REDIS_ADDR", "redis.internal:6380")
+		t.Setenv("REDIS_PASSWORD", "secret")
+		t.Setenv("REDIS_DB", "2")
+
+		opts := redisConnectionOptions()
+		if opts.Addr != "redis.internal:6380" || opts.Password != "secret" || opts.DB != 2 {
+			t.Fatalf("unexpected options: addr=%q password=%q db=%d", opts.Addr, opts.Password, opts.DB)
+		}
+	})
+
+	t.Run("REDIS_URL overrides fields", func(t *testing.T) {
+		t.Setenv("REDIS_URL", "redis://:pass@cache.example.com:6381/3")
+		opts := redisConnectionOptions()
+		if opts.Addr != "cache.example.com:6381" || opts.Password != "pass" || opts.DB != 3 {
+			t.Fatalf("unexpected URL options: addr=%q password=%q db=%d", opts.Addr, opts.Password, opts.DB)
+		}
+	})
+}
+
+func TestCreateCounterValidation(t *testing.T) {
+	if _, err := CreateCounter("bad:domain", "views"); !errors.Is(err, utils.ErrInvalidDomain) {
+		t.Fatalf("expected ErrInvalidDomain, got %v", err)
+	}
+	if _, err := CreateCounter("example.com", "bad:key"); !errors.Is(err, utils.ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey, got %v", err)
+	}
+}
+
+func TestPing(t *testing.T) {
+	if err := Ping(ctx); err != nil {
+		t.Fatalf("expected Redis ping to succeed, got %v", err)
+	}
+}

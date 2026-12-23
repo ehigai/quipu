@@ -88,12 +88,31 @@ func redisAddr() string {
 }
 
 func redisConnectionOptions() *redis.Options {
+	if rawURL := os.Getenv("REDIS_URL"); rawURL != "" {
+		if opts, err := redis.ParseURL(rawURL); err == nil {
+			opts.Protocol = 2
+			return opts
+		}
+	}
+
+	db := 0
+	if rawDB := os.Getenv("REDIS_DB"); rawDB != "" {
+		if parsed, err := strconv.Atoi(rawDB); err == nil && parsed >= 0 {
+			db = parsed
+		}
+	}
+
 	return &redis.Options{
 		Addr:     redisAddr(),
-		Password: "",
-		DB:       0, // Use Default database
+		Password: os.Getenv("REDIS_PASSWORD"),
+		DB:       db,
 		Protocol: 2,
 	}
+}
+
+// Ping checks connectivity to Redis.
+func Ping(pingCtx context.Context) error {
+	return Rdb.Ping(pingCtx).Err()
 }
 
 func init() {
@@ -139,6 +158,10 @@ func parseCounter(vals []interface{}) (Counter, error) {
 
 // CreateCounter atomically creates a new counter hash in Redis if it does not already exist.
 func CreateCounter(domain, key string) (Counter, error) {
+	if err := utils.ValidateDomainAndKey(domain, key); err != nil {
+		return Counter{}, err
+	}
+
 	rk := utils.CreateRedisKey(domain, key)
 
 	c := Counter{
