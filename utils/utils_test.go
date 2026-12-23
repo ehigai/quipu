@@ -1,8 +1,10 @@
 package utils
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -42,4 +44,29 @@ func TestGetDomainAndKey(t *testing.T) {
 			t.Fatalf("expected domain=default key=hits, got domain=%s key=%s", domain, key)
 		}
 	})
+}
+
+func TestValidateDomainAndKey(t *testing.T) {
+	if err := ValidateDomainAndKey("my-blog.example.com", "page_views-1.0"); err != nil {
+		t.Fatalf("expected valid domain and key, got %v", err)
+	}
+
+	if err := ValidateDomainAndKey("bad:domain", "views"); !errors.Is(err, ErrInvalidDomain) {
+		t.Fatalf("expected ErrInvalidDomain for colon in domain, got %v", err)
+	}
+	if err := ValidateDomainAndKey("example.com", "bad:key"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey for colon in key, got %v", err)
+	}
+	if err := ValidateDomainAndKey("example.com", ""); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey for empty key, got %v", err)
+	}
+	if err := ValidateDomainAndKey("example.com", "has space"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey for whitespace in key, got %v", err)
+	}
+	if err := ValidateDomainAndKey("example.com", strings.Repeat("a", MaxIdentifierLen+1)); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey for overlong key, got %v", err)
+	}
+	if err := ValidateDomainAndKey(strings.Repeat("d", MaxIdentifierLen+1), "views"); !errors.Is(err, ErrInvalidDomain) {
+		t.Fatalf("expected ErrInvalidDomain for overlong domain, got %v", err)
+	}
 }

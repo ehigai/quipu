@@ -3,10 +3,34 @@ package utils
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"time"
 )
+
+const MaxIdentifierLen = 128
+
+var (
+	identifierPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+	ErrInvalidDomain  = errors.New("invalid domain: must be 1-128 chars of letters, digits, '.', '_', or '-'")
+	ErrInvalidKey     = errors.New("invalid key: must be 1-128 chars of letters, digits, '.', '_', or '-'")
+)
+
+func ValidateIdentifier(s string) bool {
+	return len(s) >= 1 && len(s) <= MaxIdentifierLen && identifierPattern.MatchString(s)
+}
+
+func ValidateDomainAndKey(domain, key string) error {
+	if !ValidateIdentifier(key) {
+		return ErrInvalidKey
+	}
+	if !ValidateIdentifier(domain) {
+		return ErrInvalidDomain
+	}
+	return nil
+}
 
 func GenerateAuthKey() string {
 	b := make([]byte, 16)
