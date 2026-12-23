@@ -15,11 +15,18 @@ Start the server:
 go run main.go
 ```
 
-The server listens on `http://localhost:8080`.
+The server listens on `http://localhost:8080` by default.
+
+## Configuration
+
+| Environment Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `8080` | Port (or `:port`) the HTTP server listens on |
+| `REDIS_ADDR` | `localhost:6379` | Redis server address (`host:port`) |
 
 ## API Endpoints
 
-### 1. Create a Counter
+### 1. Create a Counter (`POST`)
 Initializes a new counter starting at `0` and returns its metadata including a generated private `authKey`.
 
 - **JSON Body**:
@@ -30,11 +37,11 @@ Initializes a new counter starting at `0` and returns its metadata including a g
   ```
 - **Path Parameter**:
   ```bash
-  curl http://localhost:8080/create/myblog.com/views
+  curl -X POST http://localhost:8080/create/myblog.com/views
   ```
 - **Default Domain**:
   ```bash
-  curl http://localhost:8080/create/views
+  curl -X POST http://localhost:8080/create/views
   ```
 
 **Response (201 Created)**:
@@ -47,11 +54,11 @@ Initializes a new counter starting at `0` and returns its metadata including a g
 }
 ```
 
-*Note: Returns `409 Conflict` if the counter already exists.*
+*Note: Returns `400 Bad Request` on malformed JSON or missing key, `405 Method Not Allowed` for non-`POST` requests, and `409 Conflict` if the counter already exists.*
 
 ---
 
-### 2. Increment a Counter
+### 2. Increment a Counter (`GET` or `POST`)
 Atomically increments the counter value by 1 and returns the updated count.
 
 - **With Domain**:
@@ -76,7 +83,7 @@ Atomically increments the counter value by 1 and returns the updated count.
 
 ---
 
-### 3. Read Counter Value
+### 3. Read Counter Value (`GET`)
 Retrieves the counter without incrementing it.
 
 - **With Domain**:
@@ -96,6 +103,58 @@ Retrieves the counter without incrementing it.
   "value": 1
 }
 ```
+
+---
+
+### 4. Reset a Counter (`POST`)
+Resets a counter's value back to `0`. Requires the private `authKey` returned at creation time via `X-Auth-Key` or `Authorization: Bearer <authKey>`.
+
+- **With Domain**:
+  ```bash
+  curl -X POST http://localhost:8080/reset/myblog.com/views \
+    -H "X-Auth-Key: <authKey>"
+  ```
+- **Default Domain**:
+  ```bash
+  curl -X POST http://localhost:8080/reset/views \
+    -H "Authorization: Bearer <authKey>"
+  ```
+
+**Response (200 OK)**:
+```json
+{
+  "domain": "myblog.com",
+  "key": "views",
+  "value": 0
+}
+```
+
+*Note: Returns `401 Unauthorized` if no auth key is provided, `403 Forbidden` if it does not match, and `404 Not Found` if the counter does not exist.*
+
+---
+
+### 5. Delete a Counter (`DELETE`)
+Deletes a counter from Redis. Requires the private `authKey` via `X-Auth-Key` or `Authorization: Bearer <authKey>`.
+
+- **With Domain**:
+  ```bash
+  curl -X DELETE http://localhost:8080/delete/myblog.com/views \
+    -H "X-Auth-Key: <authKey>"
+  ```
+- **Default Domain**:
+  ```bash
+  curl -X DELETE http://localhost:8080/delete/views \
+    -H "Authorization: Bearer <authKey>"
+  ```
+
+**Response (200 OK)**:
+```json
+{
+  "deleted": true
+}
+```
+
+*Note: Returns `401 Unauthorized` if no auth key is provided, `403 Forbidden` if it does not match, and `404 Not Found` if the counter does not exist.*
 
 ---
 
