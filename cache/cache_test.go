@@ -4,6 +4,7 @@ import (
 	"counter/utils"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -81,5 +82,144 @@ func TestCacheOperations(t *testing.T) {
 	}
 	if incrementedAgain.Value != 2 {
 		t.Fatalf("expected value 2, got %d", incrementedAgain.Value)
+	}
+}
+
+func TestConcurrentCreateCounter(t *testing.T) {
+	testDomain := "concurrent-create.example.com"
+	testKey := fmt.Sprintf("views_%d", time.Now().UnixNano())
+	redisKey := utils.CreateRedisKey(testDomain, testKey)
+
+	t.Cleanup(func() {
+		Rdb.Del(ctx, redisKey)
+	})
+
+	const workers = 20
+	var (
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		succeeded []Counter
+		conflicts int
+		otherErrs []error
+	)
+
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			c, err := CreateCounter(testDomain, testKey)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				succeeded = append(succeeded, c)
+			case errors.Is(err, ErrCounterExists):
+				conflicts++
+			default:
+				otherErrs = append(otherErrs, err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if len(otherErrs) > 0 {
+		t.Fatalf("unexpected errors during concurrent create: %v", otherErrs)
+	}
+	if len(succeeded) != 1 {
+		t.Fatalf("expected exactly 1 successful create, got %d", len(succeeded))
+	}
+	if conflicts != workers-1 {
+		t.Fatalf("expected %d conflicts, got %d", workers-1, conflicts)
+	}
+
+	storedAuthKey, err := Rdb.HGet(ctx, redisKey, "authKey").Result()
+	if err != nil {
+		t.Fatalf("failed to read stored authKey: %v", err)
+	}
+	if storedAuthKey != succeeded[0].AuthKey {
+		t.Fatalf("stored authKey %q does not match winner %q", storedAuthKey, succeeded[0].AuthKey)
+	}
+}
+
+func TestConcurrentIncr(t *testing.T) {
+	testDomain := "concurrent-incr.example.com"
+	testKey := fmt.Sprintf("views_%d", time.Now().UnixNano())
+	redisKey := utils.CreateRedisKey(testDomain, testKey)
+
+	t.Cleanup(func() {
+		Rdb.Del(ctx, redisKey)
+	})
+
+	if _, err := CreateCounter(testDomain, testKey); err != nil {
+		t.Fatalf("failed to create counter: %v", err)
+	}
+
+	const workers = 50
+	var (
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		seen      = make(map[int]bool, workers)
+		otherErrs []error
+	)
+
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			c, err := Incr(redisKey)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				otherErrs = append(otherErrs, err)
+				return
+			}
+			if c.Domain != testDomain || c.Key != testKey || c.AuthKey != "" {
+				otherErrs = append(otherErrs, fmt.Errorf("unexpected counter fields: %+v", c))
+				return
+			}
+			if seen[c.Value] {
+				otherErrs = append(otherErrs, fmt.Errorf("duplicate increment value: %d", c.Value))
+				return
+			}
+			seen[c.Value] = true
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if len(otherErrs) > 0 {
+		t.Fatalf("unexpected errors during concurrent incr: %v", otherErrs)
+	}
+	if len(seen) != workers {
+		t.Fatalf("expected %d distinct values, got %d", workers, len(seen))
+	}
+
+	final, err := Get(redisKey)
+	if err != nil {
+		t.Fatalf("failed to get final counter value: %v", err)
+	}
+	if final.Value != workers {
+		t.Fatalf("expected final value %d, got %d", workers, final.Value)
+	}
+}
+
+func TestIncrMissingDoesNotCreateKey(t *testing.T) {
+	redisKey := utils.CreateRedisKey("missing.example.com", fmt.Sprintf("views_%d", time.Now().UnixNano()))
+
+	if _, err := Incr(redisKey); !errors.Is(err, ErrCounterNotFound) {
+		t.Fatalf("expected ErrCounterNotFound, got %v", err)
+	}
+
+	exists, err := Rdb.Exists(ctx, redisKey).Result()
+	if err != nil {
+		t.Fatalf("failed to check key existence: %v", err)
+	}
+	if exists != 0 {
+		t.Fatalf("expected missing key to stay absent, exists=%d", exists)
 	}
 }

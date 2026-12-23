@@ -4,6 +4,8 @@ import (
 	"context"
 	"counter/utils"
 	"errors"
+	"fmt"
+	"strconv"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -14,6 +16,35 @@ var (
 
 	ErrCounterNotFound = errors.New("counter not found")
 	ErrCounterExists   = errors.New("counter already exists")
+
+	createCounterScript = redis.NewScript(`
+if redis.call("EXISTS", KEYS[1]) == 1 then
+	return 0
+end
+redis.call("HSET", KEYS[1],
+	"domain", ARGV[1],
+	"key", ARGV[2],
+	"value", ARGV[3],
+	"authKey", ARGV[4]
+)
+return 1
+`)
+
+	getCounterScript = redis.NewScript(`
+if redis.call("EXISTS", KEYS[1]) == 0 then
+	return false
+end
+return redis.call("HMGET", KEYS[1], "domain", "key", "value")
+`)
+
+	incrCounterScript = redis.NewScript(`
+if redis.call("EXISTS", KEYS[1]) == 0 then
+	return false
+end
+local val = redis.call("HINCRBY", KEYS[1], "value", 1)
+local meta = redis.call("HMGET", KEYS[1], "domain", "key")
+return { meta[1], meta[2], val }
+`)
 )
 
 type Counter struct {
@@ -37,17 +68,45 @@ func init() {
 	ctx = context.Background()
 }
 
-// CreateCounter creates a new counter hash in Redis if it does not already exist.
+func parseCounter(vals []interface{}) (Counter, error) {
+	if len(vals) != 3 {
+		return Counter{}, fmt.Errorf("unexpected counter field count: %d", len(vals))
+	}
+
+	domain, ok := vals[0].(string)
+	if !ok {
+		return Counter{}, errors.New("invalid counter domain field")
+	}
+
+	key, ok := vals[1].(string)
+	if !ok {
+		return Counter{}, errors.New("invalid counter key field")
+	}
+
+	var value int
+	switch v := vals[2].(type) {
+	case int64:
+		value = int(v)
+	case string:
+		parsed, err := strconv.Atoi(v)
+		if err != nil {
+			return Counter{}, fmt.Errorf("invalid counter value field: %w", err)
+		}
+		value = parsed
+	default:
+		return Counter{}, errors.New("invalid counter value field")
+	}
+
+	return Counter{
+		Domain: domain,
+		Key:    key,
+		Value:  value,
+	}, nil
+}
+
+// CreateCounter atomically creates a new counter hash in Redis if it does not already exist.
 func CreateCounter(domain, key string) (Counter, error) {
 	rk := utils.CreateRedisKey(domain, key)
-
-	exists, err := Rdb.Exists(ctx, rk).Result()
-	if err != nil {
-		return Counter{}, err
-	}
-	if exists > 0 {
-		return Counter{}, ErrCounterExists
-	}
 
 	c := Counter{
 		Domain:  domain,
@@ -56,61 +115,41 @@ func CreateCounter(domain, key string) (Counter, error) {
 		AuthKey: utils.GenerateAuthKey(),
 	}
 
-	err = Rdb.HSet(ctx, rk, map[string]interface{}{
-		"domain":  c.Domain,
-		"key":     c.Key,
-		"value":   c.Value,
-		"authKey": c.AuthKey,
-	}).Err()
+	created, err := createCounterScript.Run(ctx, Rdb, []string{rk}, c.Domain, c.Key, c.Value, c.AuthKey).Int64()
 	if err != nil {
 		return Counter{}, err
+	}
+	if created == 0 {
+		return Counter{}, ErrCounterExists
 	}
 
 	return c, nil
 }
 
-// Get fetches the counter with the specified Redis key.
+// Get atomically fetches the public fields of the counter with the specified Redis key.
 func Get(rk string) (Counter, error) {
-	exists, err := Rdb.Exists(ctx, rk).Result()
+	vals, err := getCounterScript.Run(ctx, Rdb, []string{rk}).Slice()
 	if err != nil {
-		return Counter{}, err
-	}
-	if exists == 0 {
-		return Counter{}, ErrCounterNotFound
-	}
-
-	var c Counter
-	if err := Rdb.HGetAll(ctx, rk).Scan(&c); err != nil {
+		if errors.Is(err, redis.Nil) {
+			return Counter{}, ErrCounterNotFound
+		}
 		return Counter{}, err
 	}
 
-	c.AuthKey = ""
-	return c, nil
+	return parseCounter(vals)
 }
 
-// Incr atomically increments the counter's value field by 1.
+// Incr atomically increments the counter's value field by 1 and returns its public fields.
 func Incr(rk string) (Counter, error) {
-	exists, err := Rdb.Exists(ctx, rk).Result()
+	vals, err := incrCounterScript.Run(ctx, Rdb, []string{rk}).Slice()
 	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return Counter{}, ErrCounterNotFound
+		}
 		return Counter{}, err
 	}
 
-	if exists == 0 {
-		return Counter{}, ErrCounterNotFound
-	}
-
-	n, err := Rdb.HIncrBy(ctx, rk, "value", 1).Result()
-	if err != nil {
-		return Counter{}, err
-	}
-
-	var c Counter
-	if err := Rdb.HGetAll(ctx, rk).Scan(&c); err != nil {
-		return Counter{Value: int(n)}, nil
-	}
-
-	c.AuthKey = ""
-	return c, nil
+	return parseCounter(vals)
 }
 
 // IncrDomainAndKey increments a counter specified by domain and key.
