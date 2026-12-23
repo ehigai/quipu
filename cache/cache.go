@@ -5,6 +5,7 @@ import (
 	"counter/utils"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 
 	"github.com/redis/go-redis/v9"
@@ -16,6 +17,7 @@ var (
 
 	ErrCounterNotFound = errors.New("counter not found")
 	ErrCounterExists   = errors.New("counter already exists")
+	ErrUnauthorized    = errors.New("invalid auth key")
 
 	createCounterScript = redis.NewScript(`
 if redis.call("EXISTS", KEYS[1]) == 1 then
@@ -45,6 +47,30 @@ local val = redis.call("HINCRBY", KEYS[1], "value", 1)
 local meta = redis.call("HMGET", KEYS[1], "domain", "key")
 return { meta[1], meta[2], val }
 `)
+
+	resetCounterScript = redis.NewScript(`
+if redis.call("EXISTS", KEYS[1]) == 0 then
+	return false
+end
+local stored = redis.call("HGET", KEYS[1], "authKey")
+if stored ~= ARGV[1] then
+	return 0
+end
+redis.call("HSET", KEYS[1], "value", 0)
+return redis.call("HMGET", KEYS[1], "domain", "key", "value")
+`)
+
+	deleteCounterScript = redis.NewScript(`
+if redis.call("EXISTS", KEYS[1]) == 0 then
+	return false
+end
+local stored = redis.call("HGET", KEYS[1], "authKey")
+if stored ~= ARGV[1] then
+	return 0
+end
+redis.call("DEL", KEYS[1])
+return 1
+`)
 )
 
 type Counter struct {
@@ -54,9 +80,16 @@ type Counter struct {
 	AuthKey string `json:"authKey,omitempty" redis:"authKey"`
 }
 
+func redisAddr() string {
+	if addr := os.Getenv("REDIS_ADDR"); addr != "" {
+		return addr
+	}
+	return "localhost:6379"
+}
+
 func redisConnectionOptions() *redis.Options {
 	return &redis.Options{
-		Addr:     "localhost:6379",
+		Addr:     redisAddr(),
 		Password: "",
 		DB:       0, // Use Default database
 		Protocol: 2,
@@ -155,4 +188,51 @@ func Incr(rk string) (Counter, error) {
 // IncrDomainAndKey increments a counter specified by domain and key.
 func IncrDomainAndKey(domain, key string) (Counter, error) {
 	return Incr(utils.CreateRedisKey(domain, key))
+}
+
+// Reset atomically resets a counter's value to 0 if the provided auth key matches.
+func Reset(rk, authKey string) (Counter, error) {
+	if authKey == "" {
+		return Counter{}, ErrUnauthorized
+	}
+
+	res, err := resetCounterScript.Run(ctx, Rdb, []string{rk}, authKey).Result()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return Counter{}, ErrCounterNotFound
+		}
+		return Counter{}, err
+	}
+
+	switch v := res.(type) {
+	case int64:
+		if v == 0 {
+			return Counter{}, ErrUnauthorized
+		}
+		return Counter{}, fmt.Errorf("unexpected reset result: %d", v)
+	case []interface{}:
+		return parseCounter(v)
+	default:
+		return Counter{}, fmt.Errorf("unexpected reset result type: %T", res)
+	}
+}
+
+// Delete atomically deletes a counter if the provided auth key matches.
+func Delete(rk, authKey string) error {
+	if authKey == "" {
+		return ErrUnauthorized
+	}
+
+	deleted, err := deleteCounterScript.Run(ctx, Rdb, []string{rk}, authKey).Int64()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return ErrCounterNotFound
+		}
+		return err
+	}
+	if deleted == 0 {
+		return ErrUnauthorized
+	}
+
+	return nil
 }

@@ -223,3 +223,72 @@ func TestIncrMissingDoesNotCreateKey(t *testing.T) {
 		t.Fatalf("expected missing key to stay absent, exists=%d", exists)
 	}
 }
+
+func TestResetAndDelete(t *testing.T) {
+	testDomain := "manage.example.com"
+	testKey := fmt.Sprintf("views_%d", time.Now().UnixNano())
+	redisKey := utils.CreateRedisKey(testDomain, testKey)
+
+	t.Cleanup(func() {
+		Rdb.Del(ctx, redisKey)
+	})
+
+	// Missing counter returns ErrCounterNotFound
+	if _, err := Reset(redisKey, "some-key"); !errors.Is(err, ErrCounterNotFound) {
+		t.Fatalf("expected ErrCounterNotFound on reset, got %v", err)
+	}
+	if err := Delete(redisKey, "some-key"); !errors.Is(err, ErrCounterNotFound) {
+		t.Fatalf("expected ErrCounterNotFound on delete, got %v", err)
+	}
+
+	created, err := CreateCounter(testDomain, testKey)
+	if err != nil {
+		t.Fatalf("failed to create counter: %v", err)
+	}
+	if _, err := Incr(redisKey); err != nil {
+		t.Fatalf("failed to increment counter: %v", err)
+	}
+
+	// Empty or wrong auth key fails with ErrUnauthorized
+	if _, err := Reset(redisKey, ""); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on empty reset key, got %v", err)
+	}
+	if _, err := Reset(redisKey, "wrong-key"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on wrong reset key, got %v", err)
+	}
+	if err := Delete(redisKey, ""); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on empty delete key, got %v", err)
+	}
+	if err := Delete(redisKey, "wrong-key"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on wrong delete key, got %v", err)
+	}
+
+	// Valid auth key resets value to 0 and keeps metadata intact
+	reset, err := Reset(redisKey, created.AuthKey)
+	if err != nil {
+		t.Fatalf("failed to reset counter: %v", err)
+	}
+	if reset.Domain != testDomain || reset.Key != testKey || reset.Value != 0 || reset.AuthKey != "" {
+		t.Fatalf("unexpected reset counter: %+v", reset)
+	}
+
+	// Auth key is preserved after reset, so subsequent delete succeeds
+	if err := Delete(redisKey, created.AuthKey); err != nil {
+		t.Fatalf("failed to delete counter: %v", err)
+	}
+	if _, err := Get(redisKey); !errors.Is(err, ErrCounterNotFound) {
+		t.Fatalf("expected ErrCounterNotFound after delete, got %v", err)
+	}
+}
+
+func TestRedisAddrEnv(t *testing.T) {
+	t.Setenv("REDIS_ADDR", "")
+	if got := redisAddr(); got != "localhost:6379" {
+		t.Fatalf("expected default redis addr localhost:6379, got %q", got)
+	}
+
+	t.Setenv("REDIS_ADDR", "redis:6380")
+	if got := redisAddr(); got != "redis:6380" {
+		t.Fatalf("expected REDIS_ADDR redis:6380, got %q", got)
+	}
+}
