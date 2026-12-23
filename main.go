@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"counter/cache"
 	"counter/utils"
 	"encoding/json"
@@ -11,7 +12,10 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
+	"time"
 )
 
 type CreateRequest struct {
@@ -44,6 +48,66 @@ func listenAddr() string {
 	return ":" + port
 }
 
+func parseAllowedOrigins() []string {
+	raw := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS"))
+	if raw == "" {
+		return []string{"*"}
+	}
+
+	parts := strings.Split(raw, ",")
+	origins := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			origins = append(origins, trimmed)
+		}
+	}
+	if len(origins) == 0 {
+		return []string{"*"}
+	}
+	return origins
+}
+
+func withCORS(next http.Handler, allowedOrigins []string) http.Handler {
+	allowAll := false
+	allowedSet := make(map[string]struct{}, len(allowedOrigins))
+	for _, origin := range allowedOrigins {
+		if origin == "*" {
+			allowAll = true
+			break
+		}
+		allowedSet[origin] = struct{}{}
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		originAllowed := false
+
+		if allowAll {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			originAllowed = true
+		} else if origin != "" {
+			w.Header().Add("Vary", "Origin")
+			if _, ok := allowedSet[origin]; ok {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				originAllowed = true
+			}
+		}
+
+		if originAllowed {
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Auth-Key, Authorization")
+			w.Header().Set("Access-Control-Max-Age", "86400")
+		}
+
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
 func extractAuthKey(r *http.Request) string {
 	if key := strings.TrimSpace(r.Header.Get("X-Auth-Key")); key != "" {
 		return key
@@ -60,6 +124,7 @@ func extractAuthKey(r *http.Request) string {
 func newMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", handler)
+	mux.HandleFunc("GET /healthz", healthzHandler)
 	mux.HandleFunc("POST /create", createHandler)
 	mux.HandleFunc("POST /create/{domain}/{key}", createHandler)
 	mux.HandleFunc("POST /create/{key}", createHandler)
@@ -76,16 +141,62 @@ func newMux() *http.ServeMux {
 	return mux
 }
 
+func newHandler() http.Handler {
+	return withCORS(newMux(), parseAllowedOrigins())
+}
+
 func main() {
 	defer cache.Rdb.Close()
 
-	addr := listenAddr()
-	log.Printf("Server listening on %s", addr)
-	log.Fatal(http.ListenAndServe(addr, newMux()))
+	startupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := cache.Ping(startupCtx); err != nil {
+		log.Fatalf("Failed to connect to Redis: %v", err)
+	}
+
+	srv := &http.Server{
+		Addr:              listenAddr(),
+		Handler:           newHandler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		log.Printf("Server listening on %s", srv.Addr)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("Server failed: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("Shutting down server...")
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Graceful shutdown error: %v", err)
+	}
 }
 
 func handler(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "Welcome to the Counter Service!")
+}
+
+func healthzHandler(w http.ResponseWriter, r *http.Request) {
+	pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+
+	if err := cache.Ping(pingCtx); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, ErrorResponse{Error: "redis unavailable"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func createHandler(w http.ResponseWriter, r *http.Request) {
@@ -109,8 +220,17 @@ func createHandler(w http.ResponseWriter, r *http.Request) {
 		domain, key = utils.GetDomainAndKey(r)
 	}
 
+	if domain == "" {
+		domain = "default"
+	}
+
 	if key == "" {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "key is required"})
+		return
+	}
+
+	if err := utils.ValidateDomainAndKey(domain, key); err != nil {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		return
 	}
 
@@ -133,6 +253,10 @@ func incrementHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "key is required"})
 		return
 	}
+	if err := utils.ValidateDomainAndKey(domain, key); err != nil {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		return
+	}
 
 	counter, err := cache.IncrDomainAndKey(domain, key)
 	if err != nil {
@@ -151,6 +275,10 @@ func getHandler(w http.ResponseWriter, r *http.Request) {
 	domain, key := utils.GetDomainAndKey(r)
 	if key == "" {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "key is required"})
+		return
+	}
+	if err := utils.ValidateDomainAndKey(domain, key); err != nil {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		return
 	}
 
@@ -172,6 +300,10 @@ func resetHandler(w http.ResponseWriter, r *http.Request) {
 	domain, key := utils.GetDomainAndKey(r)
 	if key == "" {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "key is required"})
+		return
+	}
+	if err := utils.ValidateDomainAndKey(domain, key); err != nil {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		return
 	}
 
@@ -202,6 +334,10 @@ func deleteHandler(w http.ResponseWriter, r *http.Request) {
 	domain, key := utils.GetDomainAndKey(r)
 	if key == "" {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "key is required"})
+		return
+	}
+	if err := utils.ValidateDomainAndKey(domain, key); err != nil {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		return
 	}
 

@@ -17,14 +17,46 @@ go run main.go
 
 The server listens on `http://localhost:8080` by default.
 
+Or run both the counter service and Redis with Docker Compose:
+
+```bash
+docker compose up --build
+```
+
 ## Configuration
 
 | Environment Variable | Default | Description |
 | --- | --- | --- |
 | `PORT` | `8080` | Port (or `:port`) the HTTP server listens on |
+| `REDIS_URL` | *(unset)* | Full Redis URL (e.g. `redis://:pass@host:6379/0`); overrides `REDIS_ADDR`, `REDIS_PASSWORD`, `REDIS_DB` |
 | `REDIS_ADDR` | `localhost:6379` | Redis server address (`host:port`) |
+| `REDIS_PASSWORD` | `""` | Redis password |
+| `REDIS_DB` | `0` | Redis database index |
+| `CORS_ALLOWED_ORIGINS` | `*` | `*` or comma-separated list of allowed origins (e.g. `https://myblog.com,https://app.example.com`) |
+
+## Identifier Rules
+
+Both `domain` and `key` must be `1-128` characters containing only letters, digits, `.`, `_`, or `-` (colons, spaces, and control characters are rejected with `400 Bad Request`).
 
 ## API Endpoints
+
+### 0. Health Check (`GET`)
+Checks Redis connectivity for container/load-balancer readiness.
+
+```bash
+curl http://localhost:8080/healthz
+```
+
+**Response (200 OK)**:
+```json
+{
+  "status": "ok"
+}
+```
+
+*Returns `503 Service Unavailable` if Redis cannot be reached.*
+
+---
 
 ### 1. Create a Counter (`POST`)
 Initializes a new counter starting at `0` and returns its metadata including a generated private `authKey`.

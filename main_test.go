@@ -186,3 +186,117 @@ func TestListenAddrEnv(t *testing.T) {
 		t.Fatalf("expected :9091, got %q", got)
 	}
 }
+
+func TestHealthz(t *testing.T) {
+	ts := httptest.NewServer(newHandler())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/healthz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK for /healthz, got %v, status: %d", err, resp.StatusCode)
+	}
+}
+
+func TestCreateRejectsInvalidIdentifiers(t *testing.T) {
+	ts := httptest.NewServer(newHandler())
+	defer ts.Close()
+
+	body, _ := json.Marshal(CreateRequest{
+		Domain: "bad:domain",
+		Key:    "views",
+	})
+	resp, err := http.Post(ts.URL+"/create", "application/json", bytes.NewBuffer(body))
+	if err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for invalid domain, got %v, status: %d", err, resp.StatusCode)
+	}
+
+	body, _ = json.Marshal(CreateRequest{
+		Domain: "example.com",
+		Key:    "bad:key",
+	})
+	resp, err = http.Post(ts.URL+"/create", "application/json", bytes.NewBuffer(body))
+	if err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for invalid key, got %v, status: %d", err, resp.StatusCode)
+	}
+
+	resp, err = http.Get(ts.URL + "/get/bad:domain/views")
+	if err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for invalid get domain, got %v, status: %d", err, resp.StatusCode)
+	}
+}
+
+func TestCreateJSONDefaultDomain(t *testing.T) {
+	ts := httptest.NewServer(newHandler())
+	defer ts.Close()
+
+	key := fmt.Sprintf("json_default_%d", time.Now().UnixNano())
+	rKey := utils.CreateRedisKey("default", key)
+	t.Cleanup(func() {
+		cache.Rdb.Del(context.Background(), rKey)
+	})
+
+	body, _ := json.Marshal(CreateRequest{Key: key})
+	resp, err := http.Post(ts.URL+"/create", "application/json", bytes.NewBuffer(body))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %v, status: %d", err, resp.StatusCode)
+	}
+	var created cache.Counter
+	json.NewDecoder(resp.Body).Decode(&created)
+	if created.Domain != "default" || created.Key != key {
+		t.Fatalf("unexpected counter: %+v", created)
+	}
+}
+
+func TestCORS(t *testing.T) {
+	t.Run("default allows all origins", func(t *testing.T) {
+		handler := withCORS(newMux(), []string{"*"})
+		req := httptest.NewRequest(http.MethodOptions, "/count/views", nil)
+		req.Header.Set("Origin", "https://any-site.example")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("expected 204 No Content on preflight, got %d", rec.Code)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+			t.Fatalf("expected Access-Control-Allow-Origin '*', got %q", got)
+		}
+	})
+
+	t.Run("allowlist permits configured origin and blocks others", func(t *testing.T) {
+		handler := withCORS(newMux(), []string{"https://allowed.example"})
+
+		okReq := httptest.NewRequest(http.MethodOptions, "/get/views", nil)
+		okReq.Header.Set("Origin", "https://allowed.example")
+		okRec := httptest.NewRecorder()
+		handler.ServeHTTP(okRec, okReq)
+		if got := okRec.Header().Get("Access-Control-Allow-Origin"); got != "https://allowed.example" {
+			t.Fatalf("expected echoed allowed origin, got %q", got)
+		}
+		if got := okRec.Header().Get("Vary"); got != "Origin" {
+			t.Fatalf("expected Vary: Origin, got %q", got)
+		}
+
+		badReq := httptest.NewRequest(http.MethodOptions, "/get/views", nil)
+		badReq.Header.Set("Origin", "https://blocked.example")
+		badRec := httptest.NewRecorder()
+		handler.ServeHTTP(badRec, badReq)
+		if got := badRec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("expected no Access-Control-Allow-Origin for blocked origin, got %q", got)
+		}
+	})
+}
+
+func TestParseAllowedOriginsEnv(t *testing.T) {
+	t.Setenv("CORS_ALLOWED_ORIGINS", "")
+	got := parseAllowedOrigins()
+	if len(got) != 1 || got[0] != "*" {
+		t.Fatalf("expected [*], got %v", got)
+	}
+
+	t.Setenv("CORS_ALLOWED_ORIGINS", " https://a.example , https://b.example ")
+	got = parseAllowedOrigins()
+	if len(got) != 2 || got[0] != "https://a.example" || got[1] != "https://b.example" {
+		t.Fatalf("unexpected parsed origins: %v", got)
+	}
+}
