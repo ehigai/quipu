@@ -7,6 +7,7 @@ import (
 	"os"
 	"quipu/utils"
 	"strconv"
+	"strings"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -80,34 +81,61 @@ type Counter struct {
 	AuthKey string `json:"authKey,omitempty" redis:"authKey"`
 }
 
-func redisAddr() string {
-	if addr := os.Getenv("REDIS_ADDR"); addr != "" {
-		return addr
+func redisAddr() (string, error) {
+	addr, ok := os.LookupEnv("REDIS_ADDR")
+	addr = strings.TrimSpace(addr)
+	if !ok || addr == "" {
+		return "", errors.New("REDIS_ADDR is required")
 	}
-	return "localhost:6379"
+	return addr, nil
 }
 
-func redisConnectionOptions() *redis.Options {
-	if rawURL := os.Getenv("REDIS_URL"); rawURL != "" {
-		if opts, err := redis.ParseURL(rawURL); err == nil {
-			opts.Protocol = 2
-			return opts
+func redisConnectionOptions() (*redis.Options, error) {
+	if rawURL, ok := os.LookupEnv("REDIS_URL"); ok && strings.TrimSpace(rawURL) != "" {
+		opts, err := redis.ParseURL(strings.TrimSpace(rawURL))
+		if err != nil {
+			return nil, fmt.Errorf("invalid REDIS_URL: %w", err)
 		}
+		opts.Protocol = 2
+		return opts, nil
 	}
 
-	db := 0
-	if rawDB := os.Getenv("REDIS_DB"); rawDB != "" {
-		if parsed, err := strconv.Atoi(rawDB); err == nil && parsed >= 0 {
+	var errs []error
+
+	addr, err := redisAddr()
+	if err != nil {
+		errs = append(errs, err)
+	}
+
+	password, hasPassword := os.LookupEnv("REDIS_PASSWORD")
+	if !hasPassword {
+		errs = append(errs, errors.New("REDIS_PASSWORD is required (may be empty if Redis has no auth)"))
+	}
+
+	var db int
+	rawDB, hasDB := os.LookupEnv("REDIS_DB")
+	rawDB = strings.TrimSpace(rawDB)
+	if !hasDB || rawDB == "" {
+		errs = append(errs, errors.New("REDIS_DB is required"))
+	} else {
+		parsed, err := strconv.Atoi(rawDB)
+		if err != nil || parsed < 0 {
+			errs = append(errs, fmt.Errorf("invalid REDIS_DB %q: must be a non-negative integer", rawDB))
+		} else {
 			db = parsed
 		}
 	}
 
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+
 	return &redis.Options{
-		Addr:     redisAddr(),
-		Password: os.Getenv("REDIS_PASSWORD"),
+		Addr:     addr,
+		Password: password,
 		DB:       db,
 		Protocol: 2,
-	}
+	}, nil
 }
 
 // Ping checks connectivity to Redis.
@@ -115,8 +143,21 @@ func Ping(pingCtx context.Context) error {
 	return Rdb.Ping(pingCtx).Err()
 }
 
+// Init initializes (or reinitializes) the Redis client from the current
+// environment variables.
+func Init() error {
+	opts, err := redisConnectionOptions()
+	if err != nil {
+		return err
+	}
+	if Rdb != nil {
+		_ = Rdb.Close()
+	}
+	Rdb = redis.NewClient(opts)
+	return nil
+}
+
 func init() {
-	Rdb = redis.NewClient(redisConnectionOptions())
 	ctx = context.Background()
 }
 

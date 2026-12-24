@@ -37,21 +37,25 @@ func writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	_ = json.NewEncoder(w).Encode(data)
 }
 
-func listenAddr() string {
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
+// listenAddr returns the required listening address from PORT.
+func listenAddr() (string, error) {
+	port, ok := os.LookupEnv("PORT")
+	port = strings.TrimSpace(port)
+	if !ok || port == "" {
+		return "", errors.New("PORT is required")
 	}
 	if strings.HasPrefix(port, ":") {
-		return port
+		return port, nil
 	}
-	return ":" + port
+	return ":" + port, nil
 }
 
-func parseAllowedOrigins() []string {
-	raw := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS"))
-	if raw == "" {
-		return []string{"*"}
+// parseAllowedOrigins parses the required comma-separated CORS_ALLOWED_ORIGINS.
+func parseAllowedOrigins() ([]string, error) {
+	raw, ok := os.LookupEnv("CORS_ALLOWED_ORIGINS")
+	raw = strings.TrimSpace(raw)
+	if !ok || raw == "" {
+		return nil, errors.New("CORS_ALLOWED_ORIGINS is required")
 	}
 
 	parts := strings.Split(raw, ",")
@@ -62,9 +66,9 @@ func parseAllowedOrigins() []string {
 		}
 	}
 	if len(origins) == 0 {
-		return []string{"*"}
+		return nil, errors.New("CORS_ALLOWED_ORIGINS must include at least one origin")
 	}
-	return origins
+	return origins, nil
 }
 
 func withCORS(next http.Handler, allowedOrigins []string) http.Handler {
@@ -141,11 +145,34 @@ func newMux() *http.ServeMux {
 	return mux
 }
 
-func newHandler() http.Handler {
-	return withCORS(newMux(), parseAllowedOrigins())
+func newHandler(allowedOrigins []string) http.Handler {
+	return withCORS(newMux(), allowedOrigins)
 }
 
 func main() {
+	if err := utils.LoadEnvFile(".env"); err != nil {
+		log.Fatalf("Failed to load .env: %v", err)
+	}
+
+	var configErrs []error
+
+	addr, err := listenAddr()
+	if err != nil {
+		configErrs = append(configErrs, err)
+	}
+
+	allowedOrigins, err := parseAllowedOrigins()
+	if err != nil {
+		configErrs = append(configErrs, err)
+	}
+
+	if err := cache.Init(); err != nil {
+		configErrs = append(configErrs, err)
+	}
+
+	if len(configErrs) > 0 {
+		log.Fatalf("Invalid configuration:\n%v", errors.Join(configErrs...))
+	}
 	defer cache.Rdb.Close()
 
 	startupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -155,8 +182,8 @@ func main() {
 	}
 
 	srv := &http.Server{
-		Addr:              listenAddr(),
-		Handler:           newHandler(),
+		Addr:              addr,
+		Handler:           newHandler(allowedOrigins),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,

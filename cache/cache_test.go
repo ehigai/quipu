@@ -3,11 +3,27 @@ package cache
 import (
 	"errors"
 	"fmt"
+	"os"
 	"quipu/utils"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestMain(m *testing.M) {
+	if os.Getenv("REDIS_URL") == "" && os.Getenv("REDIS_ADDR") == "" {
+		_ = os.Setenv("REDIS_ADDR", "localhost:6379")
+		_ = os.Setenv("REDIS_PASSWORD", "")
+		_ = os.Setenv("REDIS_DB", "0")
+	}
+	if err := Init(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to initialize Redis for tests: %v\n", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	_ = Rdb.Close()
+	os.Exit(code)
+}
 
 func TestCacheOperations(t *testing.T) {
 	testDomain := "test.example.com"
@@ -301,32 +317,91 @@ func TestResetAndDelete(t *testing.T) {
 
 func TestRedisAddrEnv(t *testing.T) {
 	t.Setenv("REDIS_ADDR", "")
-	if got := redisAddr(); got != "localhost:6379" {
-		t.Fatalf("expected default redis addr localhost:6379, got %q", got)
+	if _, err := redisAddr(); err == nil {
+		t.Fatal("expected error when REDIS_ADDR is empty")
 	}
 
 	t.Setenv("REDIS_ADDR", "redis:6380")
-	if got := redisAddr(); got != "redis:6380" {
+	got, err := redisAddr()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "redis:6380" {
 		t.Fatalf("expected REDIS_ADDR redis:6380, got %q", got)
 	}
 }
 
 func TestRedisConnectionOptionsEnv(t *testing.T) {
+	t.Run("missing fields fail", func(t *testing.T) {
+		t.Setenv("REDIS_URL", "")
+		if err := os.Unsetenv("REDIS_ADDR"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Unsetenv("REDIS_PASSWORD"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Unsetenv("REDIS_DB"); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := redisConnectionOptions(); err == nil {
+			t.Fatal("expected error when required Redis env vars are missing")
+		}
+	})
+
+	t.Run("invalid REDIS_URL fails", func(t *testing.T) {
+		t.Setenv("REDIS_URL", "not-a-valid-url")
+		if _, err := redisConnectionOptions(); err == nil {
+			t.Fatal("expected error for invalid REDIS_URL")
+		}
+	})
+
+	t.Run("invalid REDIS_DB fails", func(t *testing.T) {
+		t.Setenv("REDIS_URL", "")
+		t.Setenv("REDIS_ADDR", "redis.internal:6380")
+		t.Setenv("REDIS_PASSWORD", "")
+		t.Setenv("REDIS_DB", "abc")
+		if _, err := redisConnectionOptions(); err == nil {
+			t.Fatal("expected error for invalid REDIS_DB")
+		}
+	})
+
 	t.Run("explicit fields", func(t *testing.T) {
 		t.Setenv("REDIS_URL", "")
 		t.Setenv("REDIS_ADDR", "redis.internal:6380")
 		t.Setenv("REDIS_PASSWORD", "secret")
 		t.Setenv("REDIS_DB", "2")
 
-		opts := redisConnectionOptions()
+		opts, err := redisConnectionOptions()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		if opts.Addr != "redis.internal:6380" || opts.Password != "secret" || opts.DB != 2 {
 			t.Fatalf("unexpected options: addr=%q password=%q db=%d", opts.Addr, opts.Password, opts.DB)
 		}
 	})
 
+	t.Run("empty REDIS_PASSWORD allowed when explicitly set", func(t *testing.T) {
+		t.Setenv("REDIS_URL", "")
+		t.Setenv("REDIS_ADDR", "localhost:6379")
+		t.Setenv("REDIS_PASSWORD", "")
+		t.Setenv("REDIS_DB", "0")
+
+		opts, err := redisConnectionOptions()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if opts.Password != "" {
+			t.Fatalf("expected empty password, got %q", opts.Password)
+		}
+	})
+
 	t.Run("REDIS_URL overrides fields", func(t *testing.T) {
 		t.Setenv("REDIS_URL", "redis://:pass@cache.example.com:6381/3")
-		opts := redisConnectionOptions()
+		opts, err := redisConnectionOptions()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		if opts.Addr != "cache.example.com:6381" || opts.Password != "pass" || opts.DB != 3 {
 			t.Fatalf("unexpected URL options: addr=%q password=%q db=%d", opts.Addr, opts.Password, opts.DB)
 		}

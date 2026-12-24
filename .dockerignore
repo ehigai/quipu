@@ -1,5 +1,7 @@
 .git
 .github
+.env
+.env.*
 README.md
 docker-compose.yml
 *_test.go

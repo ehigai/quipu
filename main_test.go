@@ -7,11 +7,27 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"quipu/cache"
 	"quipu/utils"
 	"testing"
 	"time"
 )
+
+func TestMain(m *testing.M) {
+	if os.Getenv("REDIS_URL") == "" && os.Getenv("REDIS_ADDR") == "" {
+		_ = os.Setenv("REDIS_ADDR", "localhost:6379")
+		_ = os.Setenv("REDIS_PASSWORD", "")
+		_ = os.Setenv("REDIS_DB", "0")
+	}
+	if err := cache.Init(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to initialize Redis for tests: %v\n", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	_ = cache.Rdb.Close()
+	os.Exit(code)
+}
 
 func TestHTTPHandlers(t *testing.T) {
 	ts := httptest.NewServer(newMux())
@@ -172,23 +188,31 @@ func TestHTTPHandlers(t *testing.T) {
 
 func TestListenAddrEnv(t *testing.T) {
 	t.Setenv("PORT", "")
-	if got := listenAddr(); got != ":8080" {
-		t.Fatalf("expected default :8080, got %q", got)
+	if _, err := listenAddr(); err == nil {
+		t.Fatal("expected error when PORT is empty")
 	}
 
 	t.Setenv("PORT", "9090")
-	if got := listenAddr(); got != ":9090" {
+	got, err := listenAddr()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != ":9090" {
 		t.Fatalf("expected :9090, got %q", got)
 	}
 
 	t.Setenv("PORT", ":9091")
-	if got := listenAddr(); got != ":9091" {
+	got, err = listenAddr()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != ":9091" {
 		t.Fatalf("expected :9091, got %q", got)
 	}
 }
 
 func TestHealthz(t *testing.T) {
-	ts := httptest.NewServer(newHandler())
+	ts := httptest.NewServer(newHandler([]string{"*"}))
 	defer ts.Close()
 
 	resp, err := http.Get(ts.URL + "/healthz")
@@ -198,7 +222,7 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestCreateRejectsInvalidIdentifiers(t *testing.T) {
-	ts := httptest.NewServer(newHandler())
+	ts := httptest.NewServer(newHandler([]string{"*"}))
 	defer ts.Close()
 
 	body, _ := json.Marshal(CreateRequest{
@@ -226,7 +250,7 @@ func TestCreateRejectsInvalidIdentifiers(t *testing.T) {
 }
 
 func TestCreateJSONDefaultDomain(t *testing.T) {
-	ts := httptest.NewServer(newHandler())
+	ts := httptest.NewServer(newHandler([]string{"*"}))
 	defer ts.Close()
 
 	key := fmt.Sprintf("json_default_%d", time.Now().UnixNano())
@@ -289,13 +313,20 @@ func TestCORS(t *testing.T) {
 
 func TestParseAllowedOriginsEnv(t *testing.T) {
 	t.Setenv("CORS_ALLOWED_ORIGINS", "")
-	got := parseAllowedOrigins()
-	if len(got) != 1 || got[0] != "*" {
-		t.Fatalf("expected [*], got %v", got)
+	if _, err := parseAllowedOrigins(); err == nil {
+		t.Fatal("expected error when CORS_ALLOWED_ORIGINS is empty")
+	}
+
+	t.Setenv("CORS_ALLOWED_ORIGINS", " , , ")
+	if _, err := parseAllowedOrigins(); err == nil {
+		t.Fatal("expected error when CORS_ALLOWED_ORIGINS has no non-empty origins")
 	}
 
 	t.Setenv("CORS_ALLOWED_ORIGINS", " https://a.example , https://b.example ")
-	got = parseAllowedOrigins()
+	got, err := parseAllowedOrigins()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if len(got) != 2 || got[0] != "https://a.example" || got[1] != "https://b.example" {
 		t.Fatalf("unexpected parsed origins: %v", got)
 	}

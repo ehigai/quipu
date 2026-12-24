@@ -25,14 +25,18 @@ docker compose up --build
 
 ## Configuration
 
-| Environment Variable | Default | Description |
+Quipu automatically loads variables from a local `.env` file on startup (copy `.env.example` to `.env`). Already-set environment variables always take precedence over `.env`, so Docker and hosting secrets work unchanged.
+
+There are **no default values** — the server exits on startup if required variables are missing or invalid.
+
+| Environment Variable | Required | Description |
 | --- | --- | --- |
-| `PORT` | `8080` | Port (or `:port`) the HTTP server listens on |
-| `REDIS_URL` | *(unset)* | Full Redis URL (e.g. `redis://:pass@host:6379/0`); overrides `REDIS_ADDR`, `REDIS_PASSWORD`, `REDIS_DB` |
-| `REDIS_ADDR` | `localhost:6379` | Redis server address (`host:port`) |
-| `REDIS_PASSWORD` | `""` | Redis password |
-| `REDIS_DB` | `0` | Redis database index |
-| `CORS_ALLOWED_ORIGINS` | `*` | `*` or comma-separated list of allowed origins (e.g. `https://myblog.com,https://app.example.com`) |
+| `PORT` | Yes | Port (or `:port`) the HTTP server listens on |
+| `REDIS_URL` | Either `REDIS_URL`… | Full Redis URL (e.g. `redis://:pass@host:6379/0`); overrides `REDIS_ADDR`, `REDIS_PASSWORD`, `REDIS_DB` |
+| `REDIS_ADDR` | …or all three | Redis server address (`host:port`) |
+| `REDIS_PASSWORD` | …or all three | Redis password (may be empty `""` if Redis has no auth) |
+| `REDIS_DB` | …or all three | Redis database index (non-negative integer) |
+| `CORS_ALLOWED_ORIGINS` | Yes | `*` or comma-separated list of allowed origins (e.g. `https://myblog.com,https://app.example.com`) |
 
 ## Identifier Rules
 
